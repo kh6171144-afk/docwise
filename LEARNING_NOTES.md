@@ -1,0 +1,336 @@
+# AI Research & Document Intelligence Platform — Learning Notes
+
+This is our running study journal. After each module, add simple explanations, decisions, and interview questions with answers.
+
+## Product scope
+
+### First version: text documents
+
+- The website means our React app, where a user uploads a document and asks questions about it.
+- Initial formats: text-based PDFs and Word documents (`.docx`).
+- The app extracts text, finds relevant passages, and returns an answer with source references.
+- V1 does not include crawling arbitrary web pages, Excel workbooks, image reasoning, or handwritten text.
+- Scanned PDFs are images rather than selectable text; handling them needs OCR and belongs in a later phase.
+
+### Later extensions
+
+- Excel: preserve workbook, sheet, row, column, and cell context. Use code for exact calculations; use the language model to explain results.
+- Images and diagrams: a vision-capable model can interpret visual content, while OCR turns visible words into searchable text.
+- Handwriting: use handwriting-aware OCR and show the original page so users can check uncertain readings.
+
+## Shared data flow
+
+Upload PDF or DOCX → validate the file → save it → extract text → split text into useful sections → search for sections related to a question → ask the language model to answer from those sections → show the answer with its sources.
+
+Each format needs its own text extractor, but the later search and answer steps can be shared. Keep source details with each text section: a PDF page number, or a DOCX heading and table context. This is how the app can show where an answer came from.
+
+## Module 1 — Project foundation
+
+**Status:** Discussed.
+
+- React builds the web interface.
+- Vite runs the frontend during development and builds it for deployment.
+- FastAPI receives requests and runs backend work.
+- SQLite stores structured records such as documents, extracted sections, and chat messages.
+- RAG means retrieve useful source passages, then give those passages to the language model as context for an answer.
+- A citation lets the reader check the answer against the original document.
+
+### Interview questions
+
+**Q: What is RAG?**
+A: RAG searches for useful passages in a knowledge source and gives them to a language model with the question. The model can answer using those passages, and the app can show where the answer came from.
+
+**Q: Why not send an entire document to the model every time?**
+A: Searching first gives the model a smaller set of relevant passages. This can reduce unnecessary input and makes it easier to attach sources to the answer.
+
+**Q: What does each main technology do?**
+A: React displays the app, FastAPI provides its API, SQLite stores records, and the RAG pipeline finds evidence for the language model.
+
+## Module 2 — App skeleton
+
+**Status:** Starter files created; both servers were reported running.
+
+- `frontend/src/main.jsx` starts the React app in the page.
+- `frontend/src/App.jsx` describes the interface.
+- FastAPI routes are functions connected to URLs. For example, `/api/health` is a small route that reports the backend is running.
+- CORS is a browser rule that controls which frontend addresses may call the backend. The frontend and backend run on different local ports.
+- Python includes SQLite support, so basic database work does not need a separate database server.
+
+### Interview questions
+
+**Q: What is an API endpoint?**
+A: It is a URL and an action on the backend. The frontend sends a request to that URL to ask the backend to do something or return information.
+
+**Q: Why configure CORS?**
+A: The browser treats different origins, including different ports, as separate. CORS tells it which frontend origins are allowed to call the API.
+
+## Module 3 — PDF and DOCX upload
+
+**Status:** PDF and DOCX upload code implemented; local end-to-end upload check is still pending.
+
+- The frontend puts the selected file into `FormData` and sends it to FastAPI as `multipart/form-data`. The browser sets the content-type boundary, so frontend code should not set that header manually.
+- FastAPI's `UploadFile` provides a file-like interface. The endpoint reads the file in chunks instead of copying the entire PDF into one application memory value.
+- The browser's picker filter for `.pdf` and `.docx` is only a convenience. The backend checks the extension and expected opening bytes.
+- The signature check catches obvious mismatches. A ZIP signature alone does not prove the DOCX package is valid, and a PDF signature does not prove every page can be parsed. Full parsing belongs in the extraction module.
+- The backend saves the bytes under a random storage name and keeps the original filename as display metadata. This avoids using user-supplied names as file paths.
+- SQLite stores the original name, storage name, size, and upload status. It does not store the PDF bytes.
+- The endpoint rejects files over 20 MiB and reads in 1 MiB chunks. A production deployment should also cap request size before multipart parsing.
+- The backend saves a temporary file first, then renames it when the upload is complete. This avoids treating a partial upload as a finished file.
+- The frontend shows success or an error from the API. The API uses clear HTTP errors for unsupported types, mismatching signatures, and excessive size.
+
+### Interview questions
+
+**Q: Why use `UploadFile` instead of receiving the whole file as `bytes`?**
+A: A whole-file byte value can use a lot of memory. `UploadFile` gives us a file-like object that we can read a piece at a time.
+
+**Q: Why validate a file on the backend if the browser only lets users choose PDFs?**
+A: A browser filter can be bypassed. The server must check every uploaded file because it is the part that saves and processes the data.
+
+**Q: Why save the file and its metadata separately?**
+A: The file is binary content, while SQLite is useful for searchable records about that file. The record can point to the generated storage name.
+
+**Q: Why not trust the uploaded filename?**
+A: It is supplied by the user and could collide with another file or include path information. We use a generated name for storage and keep the supplied name only for display.
+
+**Q: How does the upload route recognize a DOCX file?**
+A: It checks the DOCX extension and the common ZIP file signature used by DOCX packages. The Word parser we add later will check that the package contents are actually valid DOCX.
+
+**Q: What does the 20 MiB limit protect?**
+A: It limits the file size this endpoint will save. For production, a request-body limit at the server or proxy is also needed so a very large request is stopped earlier.
+
+## Multi-format design decisions
+
+- PDF sources should retain page numbers.
+- DOCX extraction should include paragraphs and tables, not just plain paragraphs. A useful source label can include a heading or table location.
+- XLSX data should keep sheet and cell context, such as `Sales!B4`, together with row and column labels. A language model should not be trusted to do exact financial arithmetic by guessing; code can calculate and the model can explain.
+- OCR and vision are different jobs. OCR recognizes characters in pixels. Vision analysis can interpret what a chart, diagram, or photo shows. A product may use both.
+- For handwritten pages, recognition can be uncertain. Keep the source image available and let users verify important extracted text.
+- Answers should say when the indexed evidence does not answer the question instead of inventing a citation.
+
+## Roadmap
+
+1. Finish and verify text-based PDF and DOCX upload.
+2. Extract text from PDFs and preserve page references.
+3. Extract DOCX paragraphs and tables with useful source labels.
+4. Add chunking, search, RAG answers, and citations for both formats.
+5. Build a small question-and-answer evaluation set and measure retrieval and answer grounding.
+6. Add Excel as a structured-data feature.
+7. Add image understanding and OCR for scanned pages and handwriting.
+
+## References
+
+- [FastAPI file uploads](https://fastapi.tiangolo.com/tutorial/request-files/)
+- [PyMuPDF OCR](https://pymupdf.readthedocs.io/en/latest/ocr/index.html)
+- [python-docx quickstart](https://python-docx.readthedocs.io/en/latest/user/quickstart.html)
+- [openpyxl workbook reading](https://openpyxl.readthedocs.io/en/stable/tutorial.html)
+- [Image and vision concepts (OpenAI API example)](https://developers.openai.com/api/docs/guides/images-vision?api-mode=responses)
+
+
+## Module 4 — Extract text from PDF and DOCX
+
+When you upload a file, the backend reads its text before marking it extracted. SQLite saves the document and its sections together. React shows up to 500 characters from the first section. Earlier uploads can be uploaded again to run extraction.
+
+**Why keep a source label?** If a sentence comes from page 7, saving that number now lets us cite page 7 later. For Word we save a paragraph number or table row because page breaks can move when layout changes.
+
+**What if a PDF contains scans?** The PDF reader uses the page's text layer. We skip pages without text and explain that OCR is needed if the whole document has no readable text. A mixed PDF may yield only some pages.
+
+**How do we keep a Word table readable?** We keep the cells in each row together. For example, a row containing April and 120 becomes “April | 120” with a label such as “Table 1, row 2”. This module covers main-body paragraphs and top-level tables.
+
+**How do we handle a broken file?** Parsing happens before we commit the upload. If reading fails, the temporary file is cleaned up. Saving all section rows in one SQLite transaction prevents a half-saved document.
+
+## Module 5 — Splitting sections into chunks
+
+A section is one extracted page, Word paragraph, or table row. We keep that full text in the existing chunks table. Each smaller search chunk lives in passages and links back to its section. This lets us cite the source and split it differently later. On startup the backend fills in passages for sections saved by earlier versions.
+
+**How big is a chunk?** We start with up to 200 whitespace-separated words. A smaller passage can focus on one fact. A larger passage can keep a rule together with its explanation. Words are easy to inspect during development. Model token counts can differ, especially for code or languages without spaces.
+
+**Why repeat 40 words?** A split can separate a rule from an exception. For a 350-word page, the two chunks cover words 1–200 and 161–350. Both contain words 161–200. This overlap costs storage and can produce repeated search results. Each new page, paragraph or row starts fresh for accurate citations.
+
+**What about a short paragraph?** A 35-word paragraph produces one chunk. It might need a neighboring paragraph to answer a question; we can measure that when we implement retrieval.
+
+**How would you choose these settings in an interview?** Start with a working baseline, then label example questions with the passage containing the answer. Compare smaller and larger chunks and several overlap sizes. Measure how often the top five results contain the evidence, how many results repeat it, and how much text goes to the model. Our 200/40 settings are a starting experiment.
+
+## Module 6 — Retrieve evidence for a question
+
+Select a document and enter a question. SQLite FTS5 searches saved passages using meaningful question words. It drops common English words and reduces related endings to a common stem. A passage matching at least one search term can qualify. BM25 orders matches, and the API returns up to five from the selected document with their section labels and chunk numbers.
+
+**Why BM25?** Words that occur in fewer indexed passages tend to distinguish topics. Repeated matches help with diminishing returns, and BM25 adjusts for passage length. For a question about a refund deadline, a passage containing both terms often ranks ahead of one mentioning only refunds. Ranking uses statistics from the whole index, while results are filtered to the chosen document.
+
+**Can the top result still be wrong?** Yes. A passage might mention refunds without stating the deadline. Ranking measures word-based relevance. Synonyms like reimbursement and refund can also be missed. Evaluate retrieval by checking whether known supporting passages appear among the first five for sample questions.
+
+**Where does the LLM fit?** This module implements retrieval in RAG. Generation comes next: give the question and selected passages to the LLM so it can answer with citations. No API key is required for retrieval.
+
+The backend builds a searchable index for existing passages at startup and indexes new ones during upload. The original passage and its database link supply the displayed text and citation.
+
+## Module 7 — Answer from retrieved passages
+
+BM25 retrieves up to five passages. FastAPI numbers the excerpts and asks the local LLM for answer sentences, each with a passage ID and a supporting quote. FastAPI checks the ID and exact quote before attaching the page or paragraph and chunk number from SQLite.
+
+**How do we choose the LLM?** Start with a small instruction-following model that fits the machine. Our configurable starting point is qwen2.5:3b. Compare models using identical questions and passages. Score answer correctness, whether each quote supports its sentence, correct abstentions, RAM usage and response time.
+
+**What if the passages mention refunds but omit the deadline?** With zero matches we skip generation. With partial evidence we ask the model to return an empty list when it cannot answer. The UI reports insufficient evidence. Retrieval may have missed the answer elsewhere in the document.
+
+**Can citations still be misleading?** Yes. An exact quote confirms where the words came from. A model might still misunderstand them. Inspect the quote next to the sentence and evaluate citation accuracy with known answers. Service failures are shown separately.
+
+## Planned session cleanup
+
+Uploaded documents should be temporary. On logout, delete that session's original files, document records, extracted sections, passages, and search index entries. When the user closes the website, use a server-side expiry as a fallback because a browser can close without delivering a final request. Decide the expiry duration and how multiple tabs share a session when implementing sessions. Current uploads still persist.
+
+### Debugging a missing answer
+
+Check the retrieved passage first, then the model draft, then its citation. A PDF line break can become a space when quoted. We accept whitespace changes and display the actual stored excerpt. We keep individually verified claims and retry once when no claim survives. An unverifiable citation gets a different message from missing evidence.
+
+### Search labels with attached numbers
+
+SQLite indexes Project 1 as two words. A query for project1 now searches for the original word and the adjacent phrase project 1. The phrase keeps the number tied to the label. This is query normalization. It runs before the LLM and uses the existing index.
+
+### Optional answer provider
+
+Qwen is the local default. Choosing Gemini for an answer sends the question and retrieved excerpts to Google's Gemini API. FastAPI requests the same answer structure from both providers and checks the source IDs and quotes against the same evidence.
+
+**Interview question. Why keep retrieval separate from the model?** We can reuse SQLite search and citation checks with either provider. Running the same questions against the same passages lets us compare answers without changing the evidence.
+
+**Where does the key live?** PowerShell passes it to FastAPI as an environment variable. The backend sends it in the request header to Google. The React app only sends the question and the selected provider.
+
+## Module 8 — Comparing Qwen and Gemini
+
+The benchmark uses a fictional handbook with known answers and page numbers. Each provider gets the same seven questions through the same Docwise retrieval and citation code. Four questions have an answer. Two have related passages that omit the answer. One retrieves nothing. Gemini runs only if explicitly selected and receives only these fictional examples.
+
+- Retrieval checks whether a passage with the expected fact and page appears in the search results.
+- Answer accuracy checks whether a returned sentence contains an accepted wording. Review the printed sentences for contradictions, extra claims, and valid paraphrases the check missed.
+- Citation accuracy checks whether the same correct sentence cites the expected page with a quote containing the expected evidence. Read the quote to verify it supports the full sentence.
+- Abstention checks whether Docwise says evidence is missing. Report related passages separately from zero matches. Zero matches bypass the model.
+- Median latency is the middle elapsed answer time, including its search and retries. Provider errors are counted separately. First requests can take longer while a local model loads.
+
+**Interview question. How would you tell whether the model or the search caused a wrong answer?** Check whether the source containing the answer was retrieved. If it was missing, improve retrieval. If it was present and the answer was still wrong, examine the model output and the citation check.
+
+**Interview question. Why include questions without answers?** They show whether the system can avoid guessing when a passage mentions the topic but lacks the fact. A model that answers everything can look good if every benchmark question has an answer.
+
+From the backend PowerShell session with GEMINI_API_KEY set, run `.\.venv\Scripts\python.exe -B evaluate_answers.py --providers qwen gemini`. Run it in another terminal with the key set if FastAPI is occupying the first one. Omit `gemini` to measure Qwen locally. These seven examples are a smoke benchmark, so compare a larger set before deciding which provider is better.
+
+**First live run.** Qwen answered all four answerable questions with the expected citations, abstained on both questions with distractor passages, and had zero errors. The no-match question skipped generation. Median end-to-end time across all seven cases was 0.83 seconds. Gemini results are pending because the benchmark process has no Gemini key.
+
+## Module 9 — Embeddings and hybrid retrieval
+
+SQLite BM25 ranks passages by matching question words. Ollama's local all-minilm model converts the question and chunks into vectors. Cosine similarity compares the directions of those vectors. A chunk can rank well even if the question and source share few words.
+
+We use weighted reciprocal rank fusion. Each list contributes weight / (60 + rank), with rank 1 at the top. BM25 has weight 1.2 and embeddings have weight 1.0. A passage found by both receives both contributions. The app returns five unique chunks and keeps their original page or paragraph references. A cosine score below 0.30 is excluded from the semantic list. These starting values can be tuned on a larger benchmark.
+
+Passage vectors are computed on first use and cached in memory for up to four sets of passages. The question vector is computed per search. If the local embedding service is unavailable, search falls back to BM25. Existing uploads can use hybrid search without re-uploading.
+
+**Interview question. Why combine ranks?** A BM25 score and a cosine score use different scales. Rank fusion rewards a passage that comes near the top of either list, with a boost when both lists agree.
+
+**Interview question. How do we measure the benefit?** Use the same corpus and questions with each ranking method. Compare how often the right page appears in the first five results. Evaluate paraphrases, exact identifiers, and unrelated questions separately. This benchmark measures retrieval before either answer model runs.
+
+
+**Live benchmark.** BM25 found the correct page in the top five for 1/3 paraphrases and 3/3 exact questions. Hybrid found it for 3/3 paraphrases and 3/3 exact questions. Neither returned a passage for the unrelated question. Hybrid returned an extra candidate for two questions, so a better hit rate does not imply higher precision. This small benchmark is a baseline.
+
+### Tuning search for the actual question
+
+The Project 1 PDF exposed two different problems. A typo could prevent search from finding anything. In another case the right page ranked first and the answer model still named the broad subject instead of the technique. We fixed both without changing the fusion weights.
+
+The app normalizes common search and retrieval typos. The keyword branch gives general words like "using" less weight when there are stronger topic terms, and hybrid search can match search and retrieval as related terms. The embedding branch still uses the full normalized question. An explicit label such as Project 1 moves matching chunks ahead of otherwise similar items. For questions that ask about a technique, a labelled line that mentions search or retrieval can give the answer model a more focused excerpt with the original citation.
+
+**Interview question. Why check the retrieved chunks before tuning weights?** If the right chunk is already present, changing weights may do little. Look at the quote and answer side by side. A valid quote can still support a different claim than the model's answer. In this case the specific answer is hybrid retrieval using BM25 and vector search.
+
+#### Give general words a smaller weight
+
+Words such as using, tell, show and explain can break a near tie between chunks that match the topic. Their combined bonus is capped at 10% of the chunk's topic-only BM25 score. A chunk that only matches those general words cannot enter the keyword results when the question also contains a topic term. If the question contains only lower-weight search terms, BM25 uses them directly. Embeddings still compare the full normalized question.
+
+In a tie between "Search needs an index" and "Search uses an index", adding "using" moved the second passage up. A passage repeating "using" without mentioning search stayed out of the keyword results. The live retrieval benchmark still found the right page for all eight answerable questions in hybrid mode.
+
+#### Scope named sections before answering
+
+Project 3 ranked first, but the model could still see the Project 1 answer. A rank boost made Project 3 easier to find without restricting which claims the model could cite. For a question naming one project, Docwise now uses numbered headings in the extracted document to restrict evidence to that project when such headings are available. It clips chunks that overlap a boundary and keeps their original source labels.
+
+**Interview question. Why is scoping different from ranking?** Scoping decides which evidence is eligible. Ranking orders the eligible evidence. A similar passage about Project 1 is ineligible when the question asks about Project 3. For a project-specific search-method question, Docwise also requires evidence that explicitly mentions a search-related term. This simple guard can decline a valid answer if the source only implies the technique.
+
+When Docwise cannot answer, it names the requested topic when it can identify it safely. The wording refers to the passages checked. The benchmark counts abstention using the response status, so changing the wording does not change the metric.
+
+## Module 10 — Reranking within the requested project
+
+Docwise filters to the requested project before building the hybrid candidate list. The reranker receives only the candidates already in that list. It compares each candidate with the question and gives a small boost when several important query terms appear within 24 words of each other. Hybrid rank remains the baseline and the answer model gets up to five candidates. This first version uses a local rule. The search API accepts rerank=false for comparison.
+
+**Interview question. Why run scoping first?** Scoping decides which sources may be used. Reranking decides which eligible source should come first. Even a very strong match from another project cannot be promoted into the results.
+
+**Verification.** For the uploaded PDF, Project 3 still searched only page 2 and reported that it could not find a search or retrieval method. Project 1 still returned hybrid retrieval with its page 1 citation. A focused example moved the passage about a refund deadline ahead of an unrelated training deadline. The small benchmark stayed at 8/8 top-five hits with or without reranking, so it does not yet establish a quality gain.
+
+### Handbook questions need different evidence
+
+An overview question can have almost no useful search keywords. Docwise now uses opening passages for simple overview requests and asks the answer model to focus on the document's purpose. The Visa handbook's introduction on page 1 gives its purpose and scope directly.
+
+A code question may find the right page while the search chunk ends midway through the function. For a clear Python function match, Docwise looks up the complete function in the stored source section, checks that it parses as Python, and displays the original code and source page with indentation preserved. It falls back to the normal answer flow when there is no clear function match. Parsing checks syntax, not whether the algorithm is correct for every input.
+
+**Interview question. Why retrieve differently for a summary and a code snippet?** A summary needs the source's main purpose and scope. A code request needs a complete block, which may span two retrieval chunks.
+
+### Fix typos using the selected document
+
+For a word with at least five letters that is absent from the selected document, Docwise looks for a word one edit away. An edit can add, remove or replace one letter, or swap two neighboring letters. If the question already has topic words found in the document, a correction must occur on a line with one of those words. Ambiguous candidates are left alone. IDs containing numbers are outside this rule. The corrected question goes through regular retrieval and code matching.
+
+For the Visa handbook, "frequency counning" and "frequency counting" returned the same original Python function from page 3. The word "counting" came from the document, so no handbook-specific question or answer entry was needed. This conservative rule can still miss multi-letter mistakes or a typo whose intended word appears far from other query terms.
+
+## Module 11 — Clickable citations and source viewer
+
+Every answer citation and passage result carries a section ID from retrieval. When a user clicks it, React asks FastAPI for that section under the selected document ID. FastAPI checks that the section belongs to that file. Matching by ID matters when a sentence appears on more than one page.
+
+For PDF files, FastAPI returns the original filename and page number. React opens the original PDF with a page fragment such as #page=2. The extracted text is also available below the viewer and highlights the quoted text when it appears in the source. Native PDF rendering and page navigation depend on the browser's PDF support.
+
+For Word files, the viewer shows the cited paragraph or table row with up to one extracted section on either side. It highlights the quote when present. Word documents can reflow with font and margin changes, so paragraph and table locations are used for citations.
+
+**Interview question. How do you know a citation points to the right place?** Keep the document ID and originating section ID through retrieval and generation. Verify their relationship on the server. Then compare the claim with the original words and nearby context in the viewer.
+
+**Verification.** A fixture repeated the same words on two PDF pages and in multiple Word sections. The PDF citation returned page 2 and its original file bytes. The Word citation returned the correct table row with neighboring paragraphs. An unrelated document ID was rejected. The frontend compiled.
+
+#### Highlight the quote inside the PDF
+
+When you click a PDF citation, FastAPI checks that the quote belongs to the cited page. PyMuPDF finds the coordinates of the words and adds a yellow annotation to a copy held in memory. React opens that copy at the cited page. The original upload remains unchanged. If exact text coordinates are unavailable, the viewer opens the original and shows the extracted text separately.
+
+**Interview question. Why find coordinates as well as text?** The extracted quote tells us which words to highlight. PDF coordinates tell the viewer where those words appear on the printed page.
+
+Verified a rendered highlight on page 2 of the Project 3 PDF. The original file was unchanged, and a quote absent from the cited page was rejected.
+
+## Module 12 — Username and password accounts
+
+Sign-up creates a username and stores a salted scrypt password hash in SQLite. Sign-in hashes the entered password with the saved salt and compares the result. The backend sends a random login token in an HttpOnly browser cookie and stores a hash of that token with its expiry. Sign-out deletes the login token from SQLite and leaves the user's uploads available for the next sign-in.
+
+FastAPI checks document ownership for search, answers, and both the original and highlighted citation PDFs. Existing ownerless uploads stay on disk and are hidden from account workspaces. A fresh upload while signed in belongs to that account.
+
+**Interview question. What is the difference between authentication and authorization?** Authentication checks who signed in. Authorization checks whether that account owns the document it is trying to open. A sign-in form alone cannot enforce document privacy.
+
+**Interview question. Why store a password hash and a salt?** A hash lets the app verify a password without storing the original password. A different random salt for each account means identical passwords produce different hashes.
+
+New passwords use 8 to 128 characters from letters, digits, and the symbols . @ _ * & ^ % $ # !. They need at least three letters, one digit, and one of those symbols. FastAPI enforces this at sign-up. Sign-in still accepts previously registered passwords.
+
+## Module 13 — My documents and manual deletion
+
+My documents lists uploads owned by the signed-in account. Select a filename to ask questions about it. Delete opens a confirmation dialog. After deletion, the file disappears from the library and its old search and citation URLs stop working. Signing out still keeps your uploads.
+
+FastAPI checks ownership and then deletes the document in a SQLite transaction. Foreign keys remove the extracted sections and their smaller passages. A deletion trigger also clears each passage from the full-text search index. Docwise clears its in-memory passage embedding cache. The app does not reuse an old document ID for the next upload, so a saved link cannot point to a newly uploaded file.
+
+The filesystem and SQLite do not share a transaction. Before committing the database changes, Docwise records the original filename in a cleanup queue. It removes the file immediately when possible. If the file is locked, the document becomes unsearchable immediately and the backend retries the file cleanup once a minute and on startup.
+
+**Interview question. Why remove the index entry too?** Search uses a separate copy of the extracted text. Removing only the original file would leave searchable data behind. The database trigger cleans the index in the same transaction as the underlying passages.
+
+## Module 14 plan — Evaluate across document topics
+
+Docwise should answer from uploaded text regardless of the document's topic. Include movie guides, educational material, reports, and handbook examples across both PDF and Word. Use the same retrieval and answer flow for all of them. The example questions in the benchmark measure that flow.
+
+For each topic, include questions about specific facts, summaries, paraphrases, misspellings, and details the file does not mention. Score answer correctness, whether the cited quote supports the claim, and whether the app correctly declines unsupported questions. Track typical and slow response times so improvements in accuracy can be weighed against latency. Compare Qwen and Gemini on the same public or fictional fixtures. Gemini remains opt-in.
+
+The current format scope is PDFs and DOCX with extractable text. Scanned pages and questions that depend on images remain separate work.
+
+### Module 14 — First cross-topic run
+
+The benchmark uploads four fictional documents through the normal API. Movies and education each have one PDF and one DOCX. Both providers get the same twelve questions and use the same Docwise retrieval pipeline. A temporary account keeps this separate from user documents and its test uploads are removed afterward.
+
+Eight questions have an expected answer; four ask for a detail intentionally left out. The script checks accepted wording, a matching source label, and a quote containing the expected evidence. That catches many failures, but manually read each quote and answer as well. A real quote can still fail to support the claim.
+
+Qwen's live run answered 7/8 correctly with the expected citations: 3/4 for movies and 4/4 for education. It declined 2/4 unsupported questions. It made up a 10-dollar ticket price and a 100-student capacity while quoting passages that never stated those numbers. The misspelled Paper Comet discussion question produced an unverifiable citation and no answer. Median Qwen latency was 1.15 seconds, the slowest case took 5.70 seconds, and no request returned an API error. Results are a small baseline, not a general quality guarantee.
+
+Gemini was unscored in this run. The live backend returned 503 because it could not see GEMINI_API_KEY. Run the comparison from the backend folder after starting FastAPI from a PowerShell session with the key set:
+
+~~~powershell
+.\.venv\Scripts\python.exe -B evaluate_topics.py --providers qwen gemini
+~~~
+
+**Interview question. Why score abstention separately from citation correctness?** Quoting a real passage does not prove the passage supports a claim. An answer that makes up a ticket price is a failure even if the quoted film description exists.
