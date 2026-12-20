@@ -11,6 +11,18 @@ See [LEARNING_NOTES.md](LEARNING_NOTES.md) for the module notes, interview Q&A, 
 - Database: SQLite
 - Later modules: PDF and DOCX text extraction, chunking, retrieval, and LLM answers with citations
 
+## Start Docwise on Windows
+
+After both sets of dependencies are installed, run this from the repository root:
+
+```powershell
+.\start-docwise.ps1
+```
+
+The launcher waits for FastAPI to become healthy at `127.0.0.1:8000` and then starts Vite on port 5173. If Vite is already running, use `.\start-docwise.ps1 -BackendOnly` instead. The backend-only mode enables Python reload. With the combined launcher, restart it after changing Python code. If you use Gemini, set `GEMINI_API_KEY` in the PowerShell window that starts FastAPI.
+
+If Vite logs `ECONNREFUSED 127.0.0.1:8000`, the frontend is running but its API proxy could not connect to FastAPI. Check the backend terminal for startup errors, or check `backend/data/dev-backend.error.log` when using the combined launcher.
+
 ## Run the frontend
 
 In a frontend terminal:

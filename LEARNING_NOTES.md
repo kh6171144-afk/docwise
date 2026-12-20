@@ -334,3 +334,7 @@ Gemini was unscored in this run. The live backend returned 503 because it could 
 ~~~
 
 **Interview question. Why score abstention separately from citation correctness?** Quoting a real passage does not prove the passage supports a claim. An answer that makes up a ticket price is a failure even if the quoted film description exists.
+
+### Why Vite reported ECONNREFUSED
+
+Vite forwards API requests to FastAPI on port 8000. If the FastAPI process is down, there is no listener to accept the connection, even though Vite itself is running. The Windows launcher checks FastAPI's health before starting Vite. Use its BackendOnly switch if the frontend is already open.
