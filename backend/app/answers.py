@@ -8,6 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.auth import owned_document, same_origin
+from app.calculations import calculation_answer
+from app.multipart_answers import multipart_answer
+from app.ocr_answers import ocr_answer
+from app.structured_answers import structured_answer
 from app.document_answers import CODE_REQUEST, OVERVIEW, opening_passages, python_code_answer
 from app.retrieval import PROJECT_REFERENCE, correct_document_typos, search_passages
 
@@ -41,6 +45,11 @@ INSTRUCTIONS = (
     "For search or retrieval, name the stated retrieval approach and any named components. "
     "Quote the line that directly states the method. "
     "Use only facts about the requested project. A project description without the requested technique is insufficient. "
+    "For definitions, state the full defining sentence rather than a related explanation. "
+    "If a question has multiple parts, answer each one in its own cited claim. "
+    "For code requests, quote the actual code rather than prose describing it. "
+    "Preserve qualifiers in the question, including exclusions, scope and implied comparisons. "
+    "Before returning a claim, check that its quote supports the requested fact, not just the topic. "
     "If the evidence cannot answer the question, return an empty claims array. Never guess."
 )
 
@@ -135,6 +144,68 @@ def missing_answer(question, asks_for_search_method, projects):
     return {**NO_EVIDENCE, "message": f"I couldn't find mention of {topic} in the passages I checked."}
 
 
+VISUAL_REQUEST = re.compile(
+    r"\b(?:picture|photo(?:graph)?|image|figure|illustration)\s+(?:of|showing|depicting)\b"
+    r"|\bin the (?:illustration|image|picture|figure)\b"
+    r"|^\s*(?:how many|are there \d+) different\b.*\bshown\b"
+    r"|\b(?:what|which)\s+(?:colou?rs?|shapes?)\b.{0,80}\b(?:figure|demonstration|slide|diagram|picture)\b"
+    r"|\b(?:figure|diagram|map)\s+\d+\b.{0,80}\b(?:colou?rs?|shapes?)\b"
+    r"|\baccording to (?:the|a) chart\b",
+    re.I,
+)
+EXCLUSIVE_USE = re.compile(r"^(.{1,60}?)\s+can only be used for\s+([^,?.]{1,70})", re.I)
+NUMBER_QUESTION = re.compile(
+    r"\b(?:how many|how much|what (?:percentage|price|amount|capacity)|what is the sum of)\b", re.I
+)
+COUNT_REQUEST = re.compile(r"\bhow many\b", re.I)
+DEFINITION_REQUEST = re.compile(r"^\s*how (?:does|do) .+? define (?:the )?([^?]+)\??\s*$", re.I)
+POPULATION_COMPARISON = re.compile(
+    r"\b(?:greater|larger|smaller) in population\b[^?:]*[?:]\s*(.+?),?\s+or\s+([^?]+)",
+    re.I,
+)
+NUMBER = re.compile(r"(?<!\w)\d+(?:[.,]\d+)*(?!\w)")
+
+
+def population_terms(question):
+    pair = POPULATION_COMPARISON.search(question)
+    if not pair:
+        return ()
+    first, second = (set(re.findall(r"[a-z]+", value.casefold())) for value in pair.groups())
+    generic = {"a", "an", "the", "by", "from", "who", "were", "are", "of", "in", "with"}
+    return first - second - generic, second - first - generic
+
+
+def supports_requested_fact(question, sentence, quote):
+    populations = population_terms(question)
+    if populations and all(populations):
+        words = set(re.findall(r"[a-z]+", quote.casefold()))
+        if any(not group.intersection(words) for group in populations) or len(NUMBER.findall(quote)) < 2:
+            return False
+    if NUMBER_QUESTION.search(question):
+        if COUNT_REQUEST.search(question) and re.search(r"\btable of contents\b", quote, re.I):
+            return False
+        values = {value.replace(",", "") for value in NUMBER.findall(sentence)}
+        cited_values = {value.replace(",", "") for value in NUMBER.findall(quote)}
+        if values - cited_values and not re.search(r"\b(?:calculate|compute)\b", question, re.I):
+            return False
+        if (re.search(r"\bnot\b", question, re.I)
+                and not re.search(r"\b(?:not|without|only|except|excluding)\b", quote, re.I)):
+            return False
+    if re.search(r"\bpseudo\s*code\b", question, re.I) and re.search(r"\bstep\s+\d+\b", question, re.I):
+        if re.search(r"←|<-|:=|=|\b(?:for|while|return)\b[^.\n]*:", quote) is None:
+            return False
+    exclusive = EXCLUSIVE_USE.match(question)
+    if exclusive:
+        excerpt = " ".join(quote.casefold().split())
+        if any(" ".join(subject.casefold().split()) not in excerpt for subject in exclusive.groups()):
+            return False
+        if sentence.lstrip().lower().startswith("yes") and not re.search(
+            r"\b(?:only|solely|exclusively)\b", excerpt
+        ):
+            return False
+    return True
+
+
 @router.post("/api/documents/{document_id}/answer", dependencies=[Depends(same_origin)])
 def answer_endpoint(body: Question, document_id: int = Depends(owned_document)):
     return answer(document_id, body)
@@ -147,6 +218,24 @@ def answer(document_id: int, body: Question):
     ) and re.search(r"\b(?:search(?:ing)?|retrieval|retrieve)\b", question, re.I)
     projects = set(PROJECT_REFERENCE.findall(question))
     require_search_support = asks_for_method and len(projects) == 1
+    if not projects:
+        from_image = ocr_answer(document_id, body.question)
+        if from_image is not None:
+            return from_image
+    if VISUAL_REQUEST.search(question):
+        return {"claims": [], "status": "visual_required",
+                "message": "I can check the extracted text, but I can't verify what the picture or layout shows."}
+    generate_answer = generate_gemini if body.provider == "gemini" else generate
+    if not projects:
+        calculation = calculation_answer(document_id, body.question, generate_answer)
+        if calculation is not None:
+            return calculation
+        multipart = multipart_answer(document_id, question, generate_answer)
+        if multipart is not None:
+            return multipart
+        structured = structured_answer(document_id, question)
+        if structured is not None:
+            return structured
     is_overview = not projects and bool(OVERVIEW.search(question))
     if is_overview:
         # Search also validates that the document exists.
@@ -158,6 +247,20 @@ def answer(document_id: int, body: Question):
         code = python_code_answer(document_id, question, passages)
         if code:
             return code
+    definition = DEFINITION_REQUEST.fullmatch(question)
+    if definition:
+        term = definition.group(1).strip().strip('"')
+        heading = r"\s+".join(map(re.escape, term.split()))
+        pattern = re.compile(r"(?:^|\n)\s*" + heading + r"\s*[.:]\s+([^.!?]{15,350}[.!?])", re.I)
+        for passage in passages:
+            match = pattern.search(passage["text"])
+            if match:
+                quote = match.group().strip()
+                return {"claims": [{
+                    "sentence": " ".join(match.group(1).split()), "quote": quote,
+                    "source_label": passage["source_label"], "passage_index": passage["passage_index"],
+                    "section_id": passage["section_id"],
+                }]}
     if not passages:
         return missing_answer(question, asks_for_method, projects)
     evidence = [{"id": i, "text": p["text"][:3000]} for i, p in enumerate(passages, 1)]
@@ -167,6 +270,14 @@ def answer(document_id: int, body: Question):
     )
     if require_search_support and not any(search_support.search(item["text"]) for item in evidence):
         return missing_answer(question, asks_for_method, projects)
+    populations = population_terms(question)
+    if populations and all(populations):
+        prompt_context = (
+            "\nCompare the counts for both named groups. Quote the numbers and the labels of both groups "
+            "from the same passage in your claim. A quote about only one group is insufficient."
+        )
+    else:
+        prompt_context = ""
     if asks_for_method:
         # Surface explicit labelled descriptions over general stacks and metrics.
         labelled = re.compile(
@@ -182,10 +293,10 @@ def answer(document_id: int, body: Question):
             else:
                 remaining.append(item)
         evidence = focused + remaining
-    generate_answer = generate_gemini if body.provider == "gemini" else generate
     evidence_by_id = {item["id"]: item["text"] for item in evidence}
+    unsupported_fact = False
     for attempt in range(2):
-        prompt = question
+        prompt = question + prompt_context
         if is_overview:
             medium = "pdf" if re.search(r"\bpdf\b", question, re.I) else "document"
             prompt = (f"what is this {medium} about"
@@ -205,12 +316,17 @@ def answer(document_id: int, body: Question):
             match = re.search(pattern, evidence_by_id[claim.source])
             if match is None or (require_search_support and not search_support.search(match.group())):
                 continue
+            if not supports_requested_fact(question, claim.sentence, match.group()):
+                unsupported_fact = True
+                continue
             passage = passages[claim.source - 1]
             claims.append({"sentence": claim.sentence, "quote": match.group(),
                            "source_label": passage["source_label"],
                            "passage_index": passage["passage_index"], "section_id": passage["section_id"]})
         if claims:
             return {"claims": claims}
+    if unsupported_fact:
+        return missing_answer(question, asks_for_method, projects)
     if draft.claims:
         return {"claims": [], "message": "I could not verify the answer's citations. Use Find passages to inspect the source text."}
     return missing_answer(question, asks_for_method, projects)

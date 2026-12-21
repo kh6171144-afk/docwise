@@ -1,5 +1,6 @@
 from contextlib import closing
 from pathlib import Path
+import json
 import sqlite3
 
 from app.chunking import split_section
@@ -86,8 +87,11 @@ def initialize_database() -> None:
         if "owner_id" not in existing_columns:
             connection.execute("ALTER TABLE documents ADD COLUMN owner_id INTEGER REFERENCES users(id)")
         connection.execute("CREATE INDEX IF NOT EXISTS document_owner ON documents(owner_id)")
-        if "source_label" not in {row[1] for row in connection.execute("PRAGMA table_info(chunks)")}:
+        chunk_columns = {row[1] for row in connection.execute("PRAGMA table_info(chunks)")}
+        if "source_label" not in chunk_columns:
             connection.execute("ALTER TABLE chunks ADD COLUMN source_label TEXT")
+        if "ocr_rows" not in chunk_columns:
+            connection.execute("ALTER TABLE chunks ADD COLUMN ocr_rows TEXT")
         # Upgrade extracted sections from earlier uploads in the same transaction.
         if not connection.in_transaction:
             connection.execute("BEGIN IMMEDIATE")
@@ -158,10 +162,11 @@ def create_document_record(
             (document_id, filename, stored_filename, size_bytes, owner_id),
         )
         chunk_count = 0
-        for index, (label, page, text) in enumerate(sections):
+        for index, (label, page, text, *ocr_rows) in enumerate(sections):
             section = connection.execute(
-                "INSERT INTO chunks (document_id, chunk_index, source_label, page_number, text) VALUES (?, ?, ?, ?, ?)",
-                (document_id, index, label, page, text),
+                "INSERT INTO chunks (document_id, chunk_index, source_label, page_number, text, ocr_rows)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (document_id, index, label, page, text, json.dumps(ocr_rows[0]) if ocr_rows else None),
             )
             chunk_count += save_passages(connection, section.lastrowid, text)
         connection.commit()

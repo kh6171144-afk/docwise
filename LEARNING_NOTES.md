@@ -338,3 +338,69 @@ Gemini was unscored in this run. The live backend returned 503 because it could 
 ### Why Vite reported ECONNREFUSED
 
 Vite forwards API requests to FastAPI on port 8000. If the FastAPI process is down, there is no listener to accept the connection, even though Vite itself is running. The Windows launcher checks FastAPI's health before starting Vite. Use its BackendOnly switch if the frontend is already open.
+
+### Module 14 — Real PDFs from MMLongBench-Doc
+
+I ran ten official Data Studio questions through Docwise's signed-in upload, answer, and citation API with local Qwen. The temporary database used copies of the Apple catalog, NTU prospectus, and 4K display manual. Reference row IDs were 1004, 1005, 1007, 99, 101, 102, 104, 307, 308, and 311. Seven rows have reference answers and three are marked unanswerable. References are from [the question table](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc/viewer/default/train) and [the published PDFs](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc/tree/main/documents).
+
+The initial run had no fully correct answers with supporting citations. In one case it returned the expected count but cited unrelated ordering instructions. Other failures included choosing a deadline from an incomplete view of a table, inventing a safety bullet, and guessing which student was in a photo from nearby text.
+
+**What changed.** For structured requests Docwise can recognize, it reads complete source sections. It compares dated application rows and keeps ties, uses the frequency rows to compare signal values, and counts bullets inside the named section. It keeps the original PDF page and source words in the citation. It now rejects some unsupported numeric and exclusivity claims and reports when a question requires visual evidence it cannot verify.
+
+**What the retest showed.** The two applicant groups tied for the latest deadline on page 25. The second safety bullet was returned from page 25, and the app correctly reported that the list had seven bullets. The lowest-frequency signal was 3840 x 2160 at 30 Hz on physical PDF page 29. Other answerable cases still need stronger layout, image, or multi-page reasoning. Declining to guess on such a case is safer but does not count as a correct benchmark answer.
+
+**Interview question. Why test answer accuracy and citation accuracy separately?** A model can guess the right number and quote an unrelated page. For a document assistant, the answer is only useful if a reader can check the fact in the cited source.
+
+### Module 14 — Expanded real-PDF benchmark
+
+I tested 12 fresh official questions across four documents with local Qwen and the signed-in FastAPI upload, answer, and source endpoints. The sample covered a Pew research report, two tutorial slide decks, and the RAPTOR paper. Three PDFs were already local and the paper came from the official benchmark. Data Studio row IDs were 0, 1, 3, 13, 14, 16, 19, 27, 29, 73, 74, and 75. The samples and reference pages are in [the question table](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc/viewer/default/train) and [the PDF collection](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc/tree/main/documents).
+
+**Results.** The first pass answered 2 of 11 answerable questions with supporting citations. After changes and focused retests, 3 of 11 had grounded answers. Docwise also stopped inventing an answer for the one unanswerable figure question. The title of the mapping workshop module counted because the exact title was present on the cited physical PDF page 11, a different location from the benchmark's reference page. The eight existing retrieval checks still found their expected pages.
+
+**What changed.** For an explicit definition question, Docwise first looks for a definition directly after the named heading in retrieved text. This gave the full law of good Gestalt on page 11. A table-of-contents citation cannot support a bibliography count. A direct population comparison must cite evidence for both groups and two numbers. A sum needs numeric evidence and a numbered pseudocode request needs code evidence. Visual questions that explicitly ask about charts or visual features now get a clearer response.
+
+**What still failed.** The benchmark expected 1,051 cellphone interviews versus 795 foreign-born respondents, but the app could not produce a verified comparison. The bibliography total, screenshot table calculation, and RAPTOR questions combining facts or connecting a prose step to an appendix line still failed. I opened rendered slides to confirm that the 21% value and the two diagram shapes are visible but absent from the extracted text. These declines count as misses on answerable questions.
+
+**Interview question. Why can a correct page still lead to a wrong answer?** A page can contain several numbers or describe several related ideas. The quote has to support each part of the answer. A heading can show where a bibliography begins, but it cannot tell us how many references meet a condition.
+
+**Embedding check on the expanded sample.** BM25, hybrid search, and hybrid with reranking each returned at least one listed evidence page in the top five for 9 of 10 questions with page labels. In the RAPTOR pseudocode case, hybrid moved page 4 to the top but still missed page 18, which contains the appendix code. Reranking did not change the top-five results in this sample. A page hit measures where search looked, so it can still miss the relevant passage or one part of a multi-page answer. Before adjusting the embedding weights, compare whether each required piece of evidence is retrieved.
+
+### Module 15 - Multi-part retrieval and citation checking
+
+One question can need two different passages. Docwise now makes separate searches for supported multi-part question forms and keeps a citation for each part. When the second part refers to the first answer with a word like "it," the verified first answer helps narrow the next search. It returns a partial answer if it can verify only some parts. Explicit project questions keep the existing project scope.
+
+For a survey comparison, Docwise looks for a count attached to each named group, then compares the two integers in Python. For an explicit model and challenge question, it looks for the source's stated relationship and checks that the challenge refers to the model found in the first part. For numbered pseudocode, it searches the main text for the step and the appendix for the matching algorithm. The viewer can highlight a verified multiline excerpt when the full text fails to match as a single string. The fallback requires one exact sequence of complete rendered lines after allowing for whitespace differences.
+
+**Retest.** All three selected [MMLongBench-Doc](https://huggingface.co/datasets/yubo2333/MMLongBench-Doc/viewer/default/train) checks passed with supporting quotes. The survey report gave 1,051 cellphone interviews and 795 foreign-born respondents, both on physical PDF page 19. RAPTOR named Gaussian Mixture Models on page 3 and identified high-dimensional vector embeddings as the challenge on page 4. The pseudocode answer cited the step on page 5 and displayed the loop with the expected sorting line on page 18. The appendix prints the loop without step numbers, so the two citations show the connection. All six PDF previews contained highlights on the expected pages.
+
+I also verified that a made-up answer phrase was dropped while a verified part was kept, and that an explicit Project 3 question stayed on the original scoped path. Hybrid search continued to find the expected page in all eight existing retrieval checks. The three-question retest used FastAPI with local Qwen configured and did not use Gemini.
+
+**Interview question. Why check evidence coverage as well as top-five retrieval?** Finding one relevant page can count as a retrieval hit even when the question needs facts from two pages. Check that each required fact has a supporting quote, then combine those facts or use code to compare them.
+
+#### Full benchmark retest after Module 15
+
+Reran all 22 previously selected MMLongBench-Doc questions across seven public PDFs with local Qwen configured. In the earlier rounds, 6 of the 18 answerable questions had supported answers. The combined retest gave 9 of 18 supported answers and abstained on all 4 unanswerable questions. The three recovered answers were the Pew survey comparison, the RAPTOR model and challenge, and the RAPTOR pseudocode. All 22 answer requests completed and all 13 returned citations produced a PDF highlight on the cited page.
+
+The nine remaining misses were the Apple iPad solution count and exclusive-use claim, the NTU badminton photo and school count, the Pew chart and bibliography count, both visual Gestalt questions, and the workshop file-size sum. Count citations by what their quotes support. A source preview can highlight the right words even if those words would be insufficient to answer a different question.
+
+### Module 16 - Source-backed arithmetic
+
+Docwise can add, subtract, multiply and divide two named quantities from an uploaded document. It can also use speed, distance and time relationships, or calculate average velocity from displacement and elapsed time. Search finds the measurements and their sources. Python Decimal performs the calculation and Docwise shows the equation and citations. This lets users check the inputs even when they come from different pages.
+
+Docwise converts compatible units before adding or subtracting. For example, 1 km plus 500 m is 1.5 km. It reports incompatible units, a zero divisor, or a missing measurement instead of filling in values. Velocity includes direction. If you provide only distance traveled and elapsed time, Docwise can calculate average speed. With 90 km of displacement east over 1.5 hours, it can calculate 60 km/h east. It can cite direction separately if the document labels it as the direction of displacement.
+
+**Verification.** All 17 temporary PDF questions behaved as expected through the signed-in FastAPI endpoints. They covered all four arithmetic operations, numbers on separate pages, converting units, calculating motion quantities, and cases with missing direction, incompatible units and division by zero. The survey and two RAPTOR answers still passed, and all eight existing retrieval checks still found their expected pages. The benchmark file-size sum still lacks verified inputs. This module calculates from extractable evidence and defined formulas, so a number printed only inside an image still needs visual extraction.
+
+**Interview question. Why use Python for the math if Docwise already has an LLM?** The model can help locate which number the user means. Python applies the same formula every time and can enforce unit rules. The citations let the reader verify the numbers separately from the calculation.
+
+### Module 17 - OCR for scanned PDFs and screenshots
+
+OCR means optical character recognition. A normal PDF page can already contain selectable text. A scan or embedded screenshot can contain the same words as pixels. On upload, Docwise keeps selectable text and uses Windows' local OCR engine to read raster pages and large embedded images. The OCR engine uses an installed Windows language. It does not send page images to a cloud OCR service. Existing uploads need to be uploaded again to add OCR text to their search index.
+
+Each OCR word comes back with its position in the rendered image. Docwise maps those positions back to the PDF page, groups nearby words into rows, saves the recognized text for search, and keeps the coordinates for citations. When someone clicks an OCR citation, the viewer highlights the stored rectangle on a temporary PDF preview. The original file keeps its original bytes.
+
+**Benchmark retest.** Both previously unanswered questions now pass. Page 98 of the mapping workshop shows file sizes of 555 and 8,704 under the File Size heading. Docwise located that column, selected the two smallest file entries, and added them in Python to get 9,259. Page 14 of the Gestalt tutorial shows 21% for time with family and friends in 2010. Cropped OCR and a contrast pass helped recover the small percentage. The answer only uses this result when the year panel and nearby category can be matched. All four citation links produced highlights on the expected PDF pages. This was a two-question retest and does not establish the overall benchmark score after OCR.
+
+**Regression checks.** A PDF containing only an image became searchable and returned a real highlight. A selectable-text PDF still searched and highlighted correctly. Both refused an invented quote and returned the original bytes unchanged. All eight existing hybrid retrieval cases still found their expected pages.
+
+**Interview question. Why keep coordinates as well as OCR text?** The text is for search. The coordinates tell the viewer where that text appeared, so a citation can highlight the number in a screenshot and let the reader check the answer.

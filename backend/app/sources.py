@@ -1,4 +1,5 @@
 """Resolve a citation to the original PDF or extracted Word section."""
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app import database
 from app.auth import owned_document, same_origin
+from app.pdf_ocr import quote_rects
 
 router = APIRouter()
 UPLOAD_DIRECTORY = Path(__file__).resolve().parents[1] / "storage" / "uploads"
@@ -76,6 +78,30 @@ class HighlightRequest(BaseModel):
     quote: str = Field(min_length=1, max_length=20000)
 
 
+def complete_line_highlights(page, quote):
+    # PDF extractors can disagree about spaces around operators and subscripts.
+    expected = ["".join(line.split()) for line in quote.splitlines() if line.strip()]
+    if len(expected) < 2:
+        return []
+    lines = [
+        line
+        for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+        for line in block.get("lines", [])
+    ]
+    actual = [
+        "".join("".join(span["text"] for span in line["spans"]).split())
+        for line in lines
+    ]
+    matches = [
+        lines[i:i + len(expected)]
+        for i in range(len(lines) - len(expected) + 1)
+        if actual[i:i + len(expected)] == expected
+    ]
+    if len(matches) != 1:
+        return []
+    return [pymupdf.recover_line_quad(line) for line in matches[0]]
+
+
 @router.post("/api/documents/{document_id}/sources/{section_id}/pdf-preview",
              dependencies=[Depends(same_origin)])
 def highlighted_pdf(section_id: int, body: HighlightRequest, document_id: int = Depends(owned_document)):
@@ -93,7 +119,13 @@ def highlighted_pdf(section_id: int, body: HighlightRequest, document_id: int = 
         if not 1 <= page_number <= len(pdf):
             raise HTTPException(404, "The cited page is not available.")
         page = pdf[page_number - 1]
-        matches = page.search_for(quote, quads=True)
+        with closing(sqlite3.connect(database.DATABASE_PATH)) as db:
+            stored = db.execute("SELECT ocr_rows FROM chunks WHERE id = ? AND document_id = ?",
+                                (section_id, document_id)).fetchone()
+        if stored and stored[0]:
+            matches = quote_rects(page_text, json.loads(stored[0]), quote)
+        else:
+            matches = page.search_for(quote, quads=True) or complete_line_highlights(page, body.quote)
         if not matches:
             raise HTTPException(422, "The PDF text could not be positioned for highlighting.")
         page.add_highlight_annot(matches)
