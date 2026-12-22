@@ -100,6 +100,7 @@ def claim_from_passage(passage, sentence, quote):
         "sentence": compact(sentence), "quote": quote,
         "source_label": passage["source_label"], "section_id": passage["section_id"],
         "passage_index": passage["passage_index"],
+        **{key: passage[key] for key in ("document_id", "filename") if key in passage},
     }
 
 
@@ -107,13 +108,23 @@ def direct_relationship(part, passages, previous):
     basis = MODEL_PART.fullmatch(part)
     if basis:
         subject = re.split(r"\s+of\s+(?:this|the)\s+(?:paper|report|document)\b", basis[1], flags=re.I)[0]
-        pattern = re.compile(
-            r"(?<!\w)" + phrase_pattern(subject)
-            + r"\s+(?:is|was)\s+based\s+on\s+([^,.!?]{3,100})", re.I
-        )
-        for passage in passages:
-            match = pattern.search(passage["text"])
-            if match:
+        subjects = [(subject, passages)]
+        named = re.fullmatch(r"([A-Z][A-Z0-9-]{2,})\s+(.+)", subject)
+        if named:
+            # A question can name the paper while the paper describes its own method as "our algorithm".
+            mentions = re.compile(r"\b" + re.escape(named[1]) + r"\b", re.I)
+            matching_documents = {
+                p.get("document_id") for p in passages if mentions.search(p["text"])
+            }
+            subjects.append((named[2], [p for p in passages if p.get("document_id") in matching_documents]))
+        for label, candidates in subjects:
+            pattern = re.compile(
+                r"(?<!\w)" + phrase_pattern(label)
+                + r"\s+(?:is|was)\s+based\s+on\s+([^,.!?]{3,100})", re.I
+            )
+            matches = [(p, match) for p in candidates if (match := pattern.search(p["text"]))]
+            if matches and len({compact(match[1]).casefold() for _, match in matches}) == 1:
+                passage, match = matches[0]
                 return claim_from_passage(passage, match[1], match.group())
     if previous and CHALLENGE_PART.fullmatch(part):
         model = compact(previous["sentence"]).casefold()
@@ -127,23 +138,45 @@ def direct_relationship(part, passages, previous):
     return None
 
 
-def extract_part(document_id, part, context, previous, generate):
-    topic = previous["sentence"] if previous else context
-    passages = search_passages(document_id, f"{part} {topic}")
+def extract_part(document_id, part, context, previous, generate, retrieve=None, *, collect=False, supports=None):
+    dependent = re.search(r"\b(?:it|its|they|their|that one|the same)\b", part, re.I)
+    topic = (previous["sentence"] if previous else context) if dependent else ""
+    if dependent and previous and collect:
+        topic = f"{context} {previous['sentence']}"
+    if not collect:
+        topic = previous["sentence"] if previous else context
+    retrieve = retrieve or search_passages
+    passages = retrieve(document_id, f"{part} {topic}")
     direct = direct_relationship(part, passages, previous)
     if direct:
-        return direct
-    passages = passages[:4]
+        return [direct] if collect else direct
+    if not collect:
+        passages = passages[:4]
     if not passages:
-        return None
-    evidence = [{"id": i, "text": p["text"]} for i, p in enumerate(passages, 1)]
+        return [] if collect else None
+    evidence = [
+        {"id": i, "text": p["text"], **({"document": p["filename"]} if "filename" in p else {})}
+        for i, p in enumerate(passages, 1)
+    ]
     draft = generate(
-        f"{part}?\nContext for pronouns and topic: {context}\n"
+        f"{part}?\nContext for pronouns and topic: {topic}\n"
         "Answer only this part. Copy the shortest exact phrase that answers it into sentence. "
         "In quote, copy a complete supporting sentence or enough nearby words to show the relationship. "
-        "Both must be copied directly from the same passage. Leave claims empty if the part is unanswered.",
+        "Both must be copied directly from the same passage. Leave claims empty if the part is unanswered. "
+        + ("For each distinct answer required by this part, keep a separate supported claim. "
+           "Keep verified facts from other passages even if a different requested fact is missing." if collect else ""),
         evidence,
     )
+    if not draft.claims and re.match(r"^(where|why|when)\b", part, re.I):
+        draft = generate(
+            f"{part}? Context: {topic}\n"
+            "Look for the specific event or subject. For a location check destination phrases. "
+            "For a reason check causal clauses. Copy the exact answering words as sentence "
+            "and the complete original sentence as quote. Leave claims empty if unsupported.",
+            evidence,
+        )
+    verified = []
+    seen = set()
     for claim in draft.claims:
         if not 1 <= claim.source <= len(passages):
             continue
@@ -156,9 +189,17 @@ def extract_part(document_id, part, context, previous, generate):
             continue
         quote = source_quote.group()
         exact_answer = re.search(r"(?<!\w)" + phrase_pattern(answer_span) + r"(?!\w)", quote, re.I)
-        if exact_answer:
-            return claim_from_passage(passage, exact_answer.group(), quote)
-    return None
+        if not exact_answer or (supports and not supports(part, exact_answer.group(), quote)):
+            continue
+        key = compact(exact_answer.group()).casefold().rstrip(".")
+        if key in seen:
+            continue
+        result = claim_from_passage(passage, exact_answer.group(), quote)
+        if not collect:
+            return result
+        seen.add(key)
+        verified.append(result)
+    return verified if collect else None
 
 
 def loop_for_step(code, step):
@@ -219,22 +260,40 @@ def appendix_pseudocode(document_id, match):
     return partial_answer(claims + loops, [])
 
 
-def multipart_answer(document_id, question, generate):
+def multipart_answer(document_id, question, generate, *, resolve=None, supports=None):
     population = POPULATION.search(question)
     if population:
         return compare_populations(document_id, population)
     pseudocode = PSEUDOCODE.search(question)
     if pseudocode:
         return appendix_pseudocode(document_id, pseudocode)
+    return compound_answer(document_id, question, generate, resolve=resolve, supports=supports)
+
+
+def compound_parts(question):
     parts = [part.strip(" ?") for part in COMPOUND.split(question)]
-    if not re.match(r"^(?:what|which|who|when|where|why|how)\b", parts[0], re.I) or not 2 <= len(parts) <= 3:
+    if 2 <= len(parts) <= 3 and re.match(r"^(?:what|which|who|when|where|why|how)\b", parts[0], re.I):
+        return parts
+    return []
+
+
+def compound_answer(document_id, question, generate, retrieve=None, *, resolve=None, supports=None):
+    parts = compound_parts(question)
+    if not parts:
         return None
     claims = []
     missing = []
     for i, part in enumerate(parts):
-        claim = extract_part(document_id, part, parts[0] if i else "", claims[0] if i and claims else None, generate)
-        if claim:
-            claims.append(claim)
+        verified = resolve(part) if resolve else None
+        if verified is None:
+            verified = extract_part(
+                document_id, part, parts[0] if i else "", claims[0] if i and claims else None,
+                generate, retrieve, collect=True, supports=supports,
+            )
+        if verified:
+            for claim in verified:
+                if claim not in claims:
+                    claims.append(claim)
         else:
             missing.append(f"the answer to '{part}?'")
     return partial_answer(claims, missing)

@@ -158,7 +158,7 @@ function Workspace({ user, onSignOut, signingOut, signOutError }) {
           )}
         </aside>
 
-        <PassageSearch key={selectedId} api={API_BASE_URL} document={selectedDocument} />
+        <PassageSearch key={selectedId} api={API_BASE_URL} document={selectedDocument} documents={documents} />
       </div>
     </main>
   )

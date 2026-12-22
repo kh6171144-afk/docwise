@@ -99,6 +99,26 @@ def parse_quantity(match):
 
 def measurement(document_id, label, context, generate, dimension=""):
     name = re.sub(r"^(?:the|a|an)\s+", "", label, flags=re.I)
+    action = re.fullmatch(r"(.+) \((grow|earn|spend|produce|weigh|travel|increase|decrease)\)", name, re.I)
+    if action:
+        subject, verb = action.groups()
+        past = {"grow": "grew", "spend": "spent", "travel": "travell?ed"}.get(
+            verb.lower(), verb.rstrip("e") + "ed")
+        pattern = re.compile(r"\b" + phrase_pattern(subject) + r"\b(?:(?!\b(?:while|whereas|but|and the)\b)[^.!?\n]){0,100}?\b(?:"
+                             + verb + r"s?|" + past + r")\s+(?:by\s+)?", re.I)
+        values = {}
+        for passage in search_passages(document_id, name):
+            for occurrence in pattern.finditer(passage["text"]):
+                match = QUANTITY.match(passage["text"], occurrence.end())
+                if not match:
+                    continue
+                value = parse_quantity(match)
+                if not value or not value.unit:
+                    continue
+                quote = passage["text"][occurrence.start():match.end()]
+                values[value.dimension, value.value * value.factor] = (
+                    value, claim_from_passage(passage, label, quote))
+        return next(iter(values.values())) if len(values) == 1 else None
     label_pattern = phrase_pattern(name)
     if dimension == "time" and name.casefold() == "time":
         label_pattern = r"(?:elapsed[ \t]+|travel[ \t]+)?time"
@@ -170,6 +190,16 @@ def result(message, measurements, status="calculated"):
 
 
 def explicit_arithmetic(document_id, question, generate):
+    comparison = re.fullmatch(
+        r"how much (more|less) did (.+?) (grow|earn|spend|produce|weigh|travel|increase|decrease) than (.+)",
+        question, re.I,
+    )
+    if comparison:
+        direction, first, action, second = comparison.groups()
+        if direction.lower() == "less":
+            first, second = second, first
+        # Use the existing unit checks, cited operands and signed subtraction.
+        question = f"subtract {second} ({action}) from {first} ({action})"
     for pattern, symbol, calculate in OPERATIONS:
         match = re.search(pattern + r"$", question, re.I)
         if match:

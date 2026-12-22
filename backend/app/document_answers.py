@@ -5,29 +5,14 @@ import sqlite3
 from contextlib import closing
 
 from app import database
+from app.retrieval import SECTION_BOUNDARY, scope_project
+from app.structured_answers import cited, compact
 
-OVERVIEW = re.compile(
-    r"\b(?:pdf|document|file|handbook)\b.*\b(?:about|describes?|covers?)\b[\s?!.]*$"
-    r"|^\s*(?:summari[sz]e|give (?:me )?an overview of) (?:this|the) (?:pdf|document|file|handbook)[\s?!.]*$",
-    re.I,
-)
 CODE_REQUEST = re.compile(r"\b(?:code|implementation|snippet)\b", re.I)
 CODE_QUESTION_WORDS = set(
     "a an the i me what is for of give show write get can could please code snippet implementation python function to implement".split()
 )
 FUNCTION = re.compile(r"^(?:async )?def (?P<name>\w+)\(", re.M)
-
-
-def opening_passages(document_id):
-    with closing(sqlite3.connect(database.DATABASE_PATH)) as db:
-        db.row_factory = sqlite3.Row
-        rows = db.execute("""
-            SELECT c.source_label, p.section_id, p.passage_index, p.text
-            FROM chunks c JOIN passages p ON p.section_id = c.id
-            WHERE c.document_id = ?
-            ORDER BY c.chunk_index, p.passage_index LIMIT 5
-        """, (document_id,))
-        return [dict(row) for row in rows]
 
 
 def code_terms(text):
@@ -92,3 +77,64 @@ def python_code_answer(document_id, question, passages):
         "section_id": source["section_id"],
         "passage_index": source["passage_index"],
     }]}
+
+
+STACK_REQUEST = re.compile(
+    r"\b(?:tech(?:nology)?[ -]stack|technologies"
+    r"|(?:tech(?:nology)?|tools|frameworks|languages|libraries)\s+(?:(?:is|are|was|were)\s+)?used)\b"
+    r"|\b(?:what|which)\s+tech(?:nology)?\s+(?:do|did|does)\b[^?]{0,80}\buse\b",
+    re.I,
+)
+STACK_COMPONENTS = {
+    "frontend", "front end", "ui", "backend", "back end", "server", "database",
+    "data storage", "storage", "infrastructure", "deployment", "hosting", "pipeline",
+    "agent layer", "ml", "ai", "llm", "models", "safety", "observability", "security",
+}
+COMPONENT_HEADING = re.compile(
+    r"^[ \t]*(?:[-*\u2022][ \t]+)?([A-Za-z][A-Za-z /&-]{1,30}):[ \t]*", re.M
+)
+
+
+def technology_stack_answer(document_id, project=None):
+    """Collect explicitly labeled components before asking a model to infer a stack."""
+    with closing(sqlite3.connect(database.DATABASE_PATH)) as db:
+        db.row_factory = sqlite3.Row
+        sections = [dict(row) for row in db.execute(
+            "SELECT id, id AS section_id, text, source_label FROM chunks "
+            "WHERE document_id = ? AND ocr_rows IS NULL ORDER BY chunk_index",
+            (document_id,),
+        )]
+    projects = {heading["number"] for row in sections
+                for heading in SECTION_BOUNDARY.finditer(row["text"]) if heading["number"]}
+    if project:
+        if project not in projects:
+            return None
+        sections = scope_project(sections, sections, project)
+    elif len(projects) == 1:
+        sections = scope_project(sections, sections, next(iter(projects)))
+    elif projects:
+        return None
+
+    claims = []
+    seen = set()
+    for row in sections:
+        text = row["text"]
+        headings = list(COMPONENT_HEADING.finditer(text))
+        for index, heading in enumerate(headings):
+            label = heading[1]
+            if label.casefold().replace("-", " ") not in STACK_COMPONENTS:
+                continue
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+            value = re.split(r"\n[ \t]*\n|\n[ \t]*\d+\s*/\s*\d+[ \t]*(?:\n|$)",
+                             text[heading.end():end], maxsplit=1)[0].rstrip()
+            if not value or len(value) > 450:
+                continue
+            sentence = f"{label}: {compact(value)}"
+            key = sentence.casefold()
+            if key not in seen:
+                quote = text[heading.start():heading.end() + len(text[heading.end():end])].strip()
+                # Preserve the original line breaks while dropping the next section or page footer.
+                quote = text[heading.start():heading.end()] + value
+                claims.append(cited(row, sentence, quote))
+                seen.add(key)
+    return {"claims": claims} if len(claims) >= 2 else None

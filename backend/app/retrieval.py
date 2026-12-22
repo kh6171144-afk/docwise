@@ -68,6 +68,9 @@ def correct_document_typos(document_id, question):
     corrections = {}
     for word in missing:
         candidates = {w for w in vocabulary if w.isascii() and w.isalpha() and one_edit(word, w)}
+        # Preserve valid changes in tense, e.g. moved vs moves.
+        if word.endswith("ed") and word[:-1] + "s" in candidates:
+            continue
         if known_topics:
             candidates = {
                 candidate for line in lines if line & known_topics for candidate in line & candidates
@@ -187,9 +190,47 @@ def search(
     return search_passages(document_id, correct_document_typos(document_id, question), mode, rerank)
 
 
-def search_passages(document_id, question, mode="hybrid", rerank=True):
+
+BROAD_QUERY = re.compile(r"\b(?:all|list|compare|contrast|differences?|similarities|components|across|every|comprehensive|versus|vs)\b", re.I)
+DETAIL_QUERY = re.compile(r"\b(?:why|explain|describe|details?|detailed|steps|how does|how do)\b", re.I)
+
+
+def retrieval_limits(question):
+    """Base rank allowance, maximum passages and distance from best cosine."""
+    if BROAD_QUERY.search(question):
+        return 8, 20, 0.18
+    if DETAIL_QUERY.search(question):
+        return 5, 10, 0.12
+    return 3, 5, 0.08
+
+
+def select_passages(question, ranked, semantic, *, byte_budget=15000):
+    """Preserve hybrid leaders, then expand for close semantic neighbors."""
+    base, maximum, margin = retrieval_limits(question)
+    scores = {(p["section_id"], p["passage_index"]): p["cosine"] for p in semantic}
+    cutoff = max(0.35, max(scores.values(), default=0) - margin)
+    selected, seen = [], set()
+    for p in ranked:
+        key = (p["section_id"], p["passage_index"])
+        if len(selected) >= base and scores.get(key, 0) < cutoff:
+            continue
+        identity = (p.get("document_id"), " ".join(p["text"].split()))
+        if not identity[1] or identity in seen:
+            continue
+        size = len(p["text"].encode("utf-8"))
+        if size > byte_budget and selected:
+            continue
+        selected.append({k: v for k, v in p.items() if k != "cosine"})
+        seen.add(identity)
+        byte_budget -= size
+        if len(selected) == maximum:
+            break
+    return selected
+
+def search_passages(document_id, question, mode="hybrid", rerank=True, *, pool=False):
     limit = 5
-    keyword_limit = limit if mode == "bm25" else 12
+    window = max(12, 2 * retrieval_limits(question)[1])
+    keyword_limit = limit if mode == "bm25" else window
     # A single project is a scope constraint. Multi-project comparisons retain both.
     projects = set(PROJECT_REFERENCE.findall(question))
     words = re.findall(r"[^\W_]+", question.casefold())
@@ -262,7 +303,7 @@ def search_passages(document_id, question, mode="hybrid", rerank=True):
         ]
     if mode == "bm25":
         return keyword[:limit]
-    semantic = semantic_matches(question, passages, limit=12)
+    semantic = semantic_matches(question, passages, limit=window)
     ranked = fuse_rankings(keyword, semantic, len(keyword) + len(semantic))
     if rerank:
         ranked = rerank_candidates(ranked, question)
@@ -273,4 +314,6 @@ def search_passages(document_id, question, mode="hybrid", rerank=True):
             for anchor in anchors
         ), re.IGNORECASE)
         ranked.sort(key=lambda passage: not pattern.search(passage["text"]))
-    return ranked[:limit]
+    if pool:
+        return ranked[:window]
+    return select_passages(question, ranked, semantic)

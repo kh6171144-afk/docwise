@@ -170,3 +170,21 @@ a { color: var(--deep-purple); }
 .delete-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .button-danger { color: white; background: #a32d3d; }
 .button-danger:hover:not(:disabled) { background: #852231; }
+
+.question-document-list {
+  display: grid;
+  gap: .55rem;
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.question-document-list label {
+  display: flex;
+  align-items: start;
+  gap: .55rem;
+  overflow-wrap: anywhere;
+}
+
+.question-document-list input {
+  flex: 0 0 auto;
+}

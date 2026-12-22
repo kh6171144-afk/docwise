@@ -54,7 +54,7 @@ def semantic_matches(question, passages, limit):
         logger.warning("Local embeddings unavailable (%s); using BM25", type(exc).__name__)
         return []
     scored.sort(key=lambda item: (-item[0], item[1]))
-    return [passages[index] for score, index in scored[:limit] if score >= MIN_SIMILARITY]
+    return [{**passages[index], "cosine": score} for score, index in scored[:limit] if score >= MIN_SIMILARITY]
 
 
 def fuse_rankings(keyword, semantic, limit):

@@ -404,3 +404,92 @@ Each OCR word comes back with its position in the rendered image. Docwise maps t
 **Regression checks.** A PDF containing only an image became searchable and returned a real highlight. A selectable-text PDF still searched and highlighted correctly. Both refused an invented quote and returned the original bytes unchanged. All eight existing hybrid retrieval cases still found their expected pages.
 
 **Interview question. Why keep coordinates as well as OCR text?** The text is for search. The coordinates tell the viewer where that text appeared, so a citation can highlight the number in a screenshot and let the reader check the answer.
+
+### Module 18 - Combine stack evidence across chunks
+
+A broad question can be only partly answered by any one passage. The answer prompt now asks the model to review all supplied passages, keep distinct facts, and cite each fact separately. For a full technology-stack question with clearly labeled components, Docwise collects the components from the requested project section and preserves the source quote for each. This avoids relying on the first ranked passage to represent the entire stack.
+
+The Cross-Domain Resume Projects PDF returned FastAPI and the React/React Flow workflow builder together, along with the agent layer, safety, and observability. A second PDF placed frontend, backend, and database entries on different pages and added neighboring project sections. Docwise returned all three in-scope entries with their original quotes. The eight retrieval checks still passed.
+
+**Interview question. Why can good retrieval still give an incomplete answer?** Search can find multiple passages, yet the model may answer from the first useful one. Check coverage at the answer stage and preserve one source quote per distinct fact.
+
+The phrase "tech used" now takes the same full-stack path as "tech stack." The exact typo-filled Project 3 question returned both React/React Flow and FastAPI with separate quotes. A narrower search-method question still uses the project-scoped method lookup.
+
+### Module 19 - Cited document summaries
+
+Use **Summarize document** or ask naturally for a brief, a recap, the gist, or the main takeaways. Local embeddings turn the question and examples of both summary requests and focused questions into vectors. Cosine similarity compares their meanings. Docwise switches to a whole-document summary when the summary score clears a threshold and beats the focused-question score. It can correct a clear letter swap such as "breif" before the comparison. The dedicated button and explicit summary command also work when local embeddings are unavailable.
+
+FastAPI reads the extracted PDF or DOCX passages in order. For longer documents, it summarizes batches separately before combining the key points. It verifies the quote for each reported point against the source passage and keeps its citation ID. Choosing Gemini for a summary sends extracted document text to Google, as stated in the interface.
+
+**Interview question. How is cosine similarity used twice in Docwise?** For summary intent, it compares the question with examples of what a user might be asking for. For document search, it compares the question with actual document passages to find evidence.
+
+### Module 20 - Questions across documents
+
+Choose **Current document**, **Selected documents**, or **All my documents** before asking a question. In collection mode, FastAPI checks that every file ID belongs to the signed-in user. It searches each file, ranks the pooled passages, and passes relevant evidence with the document name and original source IDs. For a multi-part question, it repeats retrieval separately for each part across the same set of files. A citation carries the document ID as well as the section ID, so two files can both cite page 1 and open independently. Whole-document summaries are available with one file selected.
+
+I tested a question about an equipment location and an inspection time in two separate PDFs. The same answer cited the North Locker in the first file and 10:30 a.m. in the second. Both citations generated a highlight in the correct file. Unselected files stayed outside the results, and requests using another account's file ID were rejected. The frontend build and all eight existing retrieval checks passed.
+
+**Interview question. Why search each part across all selected files?** The location might be in an inventory while the time is in a schedule. Searching each part separately helps both facts reach the answer. Keeping the document and section IDs together lets the citation resolve to the right file and page.
+
+#### Multi-document benchmark follow-up
+
+I selected four benchmark PDFs together and checked both hybrid retrieval and the answers. In the first display-manual test, ordinary relevance ranking put remote-control and electromagnetic-compatibility prose ahead of the actual signal table. The answer path could already verify the table. Collection Find passages now surfaces the same verified source ahead of the ordinary hybrid hits for that part of the question. The manual's physical PDF page 29 came up first on retest and supported 3840 x 2160 at 30 Hz. The other part was supported by the Gestalt tutorial on page 2.
+
+The combined RAPTOR and Gestalt retest returned Gaussian Mixture Models from RAPTOR page 3 and Berlin School of Experimental Psychology from the Gestalt tutorial on page 2. The RAPTOR question named the paper although the supporting prose says "our clustering algorithm." Docwise can match the shorter phrase when the retrieved evidence identifies the same paper. All four citations across the two retests resolved to the intended document and page and produced real highlights.
+
+The single-file Qwen checks found the expected evidence for Gestalt, the NTU admissions deadline tie, and the RAPTOR model and challenge. Two fresh PDFs also passed the single-file and cross-file checks. The mixed absent-detail question kept the verified Gestalt answer and flagged the unverified subscription price. The warranty registration fee and yearly museum membership fee produced no answer claims. A separate fixture confirmed that a subquestion can retain two cited facts and that a coverage pass can add a distinct fact from another chunk.
+
+**Interview question. Why can a table answer be correct even when hybrid search misses the page?** Hybrid search scores how closely a passage matches the words and meaning of the question. A verified table lookup reads rows and columns directly. Docwise now displays that row's source in Find passages so the evidence used to answer is visible there too.
+
+
+## Adaptive hybrid retrieval and citation checks
+
+**Why change K?** K is how many passages survive retrieval. A fact may need one page. A list may need different pages for each item. Sending more text also makes it easier for a small model to confuse source numbers.
+
+1. BM25 finds keywords. The local all-minilm embedding represents the whole corrected question, or the current subquestion. We compare that vector with each passage using cosine similarity. Both searches run even when an exact word matches.
+2. Keep the existing 0.30 floor for semantic candidates. BM25 can independently find a rare name or identifier below that floor. Combine the rankings by weighted reciprocal rank and rerank for nearby terms. Apply project scope before selecting evidence.
+3. Keep a small set of hybrid leaders, then expand only when a candidate scores at least 0.35 and stays within the allowed distance of the best cosine score. Skip weak candidates and keep looking. A high cosine score alone cannot prove the answer.
+
+| Question wording | Base allowance | Maximum | Distance from best |
+| --- | ---: | ---: | ---: |
+| Fact or default | 3 | 5 | 0.08 |
+| Explain, why, steps | 5 | 10 | 0.12 |
+| List, compare, across | 8 | 20 | 0.18 |
+
+Example — for a factual question with a best score of 0.49, extra passages need at least max(0.35, 0.49 minus 0.08) = 0.41. These are allowances, so zero hits is possible. When embeddings are unavailable only the BM25 leaders remain. Exact repeated text within a file is skipped. The 15,000 UTF-8 byte allowance for passage text approximates prompt size. It is not an exact token count. Multi-file search pools candidates before final selection. Each independent part has its own search. The combined Find passages display caps at 20. Structured table lookups and whole-document summaries have their own paths.
+
+**How did we choose these numbers?** Correct passages scored 0.438 for Gestalt p2, 0.490 for RAPTOR p3, 0.423 for RAPTOR p4 and 0.610 for the display table p29. A 0.70 floor would reject all four semantic hits. The unsupported fee question peaked at 0.343, so we tried 0.35 for expansion. An unrelated planet question still scored 0.453. The margins and caps are initial heuristics tested on a small sample. To tune them further, compare recall, irrelevant hits, citation correctness and latency on separate unseen questions.
+
+**Citation lesson** — a retrieved page can contain the right answer even when the model supplies the wrong ID. For ordinary answers we accept a corrected ID only for a quote of at least eight words found in exactly one other supplied passage of the same file. Line-end hyphenation can be joined for matching. We return the original text for highlighting. This checks source location. A person still needs to judge whether the quote supports the claim.
+
+**Local Qwen comparison** — same six questions, temporary FastAPI database, display manual, Gestalt tutorial, NTU prospectus and RAPTOR. Counts are Find passages results. Multipart answers can call Qwen separately or use structured extraction.
+
+| Question | Previous | Adaptive | Final result |
+| --- | ---: | ---: | --- |
+| Gestalt origin | 4 | 3 | Berlin School, p2 |
+| Why reduce dimensionality? | 5 | 10 | Distance metrics suffer in high dimensions, p4 |
+| List RAPTOR techniques | 5 | 13 | GMM p3 and UMAP p4 |
+| Gestalt + RAPTOR | 12 | 6 | Both cited correctly |
+| Signal + Gestalt | 12 | 9 | 3840 x 2160 at 30 Hz p29 and Berlin School p2 |
+| Display warranty registration fee | 8 | 3 | Not mentioned, no citation |
+
+Before the change the explanation failed verification, the list missed GMM, and the fee returned a verification error without inventing a price. Adaptive retrieval alone still missed the first two. Citation repair completed both. All eight final quotes matched the source and the preview highlighted the cited page. Eight existing retrieval examples and four adaptive unit tests passed.
+
+**Interview question — Why combine BM25 and cosine similarity?** BM25 can preserve exact terms such as model numbers. Cosine similarity finds the same idea worded differently. Rank fusion combines them without treating their raw scores as comparable.
+
+**Interview question — Why measure retrieval and answers separately?** Finding the correct page measures retrieval. Returning all supported facts with correct citations measures the rest of the pipeline. RAPTOR showed how these can differ.
+
+
+### Fresh PDF reasoning tests
+
+Run `python evaluate_pdf_reasoning.py` from backend with local Qwen and all-minilm available. It creates six temporary text PDFs with known facts, signs in to an isolated test database, uploads the PDFs, searches, asks questions and checks the source text and PDF highlights. Run `python -m unittest test_adaptive_retrieval` for the offline selection and citation tests.
+
+- Cinema and shuttle — the first run missed the reason for a venue change and one location in a combined question. Preserve tense when correcting typos, include the original subject for dependent questions and retry empty location, time or reason answers with a focused extraction prompt. The final answers included Cedar Hall, electrical repairs and the library entrance.
+- Price exception — the model got 12 dollars right but only cited the price. An explicit standard-rate exception now has a second citation in the same PDF. This rule handles a limited set of price and condition phrases.
+- Arithmetic — the model said 3 cm with only the 7 cm source, so the validator rejected it. Supported “how much more/less did” comparisons now extract two measurements, check units and compute the signed difference in Python. Growth was 7 minus 4 = 3 cm. Travel was 12 minus 5 = 7 km. This parser covers selected measurement verbs and sentence forms.
+- Missing details — citing unrelated ticket text for an absent parking fee was misleading. Reject unsupported absence statements. Preserve the final shuttle time (11:45 pm) when the parking fee is unknown. The separate workshop registration fee also returned no citation.
+- The separate ceramics and timetable examples located Studio B, identified painting as the reason, and found the last campus express at 9 pm.
+
+All five single-file and five multi-file examples passed on rerun. Fifteen citations matched the stored quotes and had highlights on the correct pages. These are synthetic checks with known answers, not an accuracy estimate for arbitrary uploads. The preview test checks for an annotation on the page, not pixel placement.
+
+**Interview question — How do you test reasoning?** Give the system facts on separate pages and a tempting but incorrect default. Check the conclusion, each supporting source and the behavior when a required fact is missing. A correct number by itself can hide a missing source.
