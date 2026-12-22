@@ -1,8 +1,10 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -18,6 +20,24 @@ from app.sources import UPLOAD_DIRECTORY, router as source_router
 from app.document_library import router as library_router, sweep_file_deletions
 from app.extraction import extract_sections
 from app.database import create_document_record, initialize_database
+
+
+def load_local_settings():
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", encoding="utf-8-sig")
+    if os.name == "nt" and not os.getenv("GEMINI_API_KEY", "").strip():
+        # A terminal opened before the user saved the key can have a stale environment.
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as settings:
+                key, kind = winreg.QueryValueEx(settings, "GEMINI_API_KEY")
+        except OSError:
+            return
+        if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and key.strip():
+            os.environ["GEMINI_API_KEY"] = key.strip()
+
+
+load_local_settings()
 
 
 MAX_UPLOAD_SIZE = 20 * 1024 * 1024  # 20 MiB
